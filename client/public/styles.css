@@ -53,7 +53,12 @@
 .js-motion .service-tile.is-visible{transition:opacity .65s ease,transform .3s ease,box-shadow .3s ease}.js-motion .service-tile.is-visible:hover{transform:translateY(-5px)}
 @media(prefers-reduced-motion:reduce){.service-tile:hover,.js-motion .service-tile.is-visible:hover{transform:none}}
 
-/* Mobile-only integrated workspace hero; desktop composition stays unchanged. */
+/* Keep desktop navigation readable where the workspace photo sits behind it. */
+@media(width > 760px){
+ .hero-scene .site-header nav{background:var(--cream);border-radius:14px;padding:6px 8px 6px 18px}
+}
+
+/* Mobile-only integrated workspace hero. */
 .mobile-hero-work-link{display:none}
 @media(max-width:760px){
  .hero-scene{position:relative;isolation:isolate;background:#f7eddf}
