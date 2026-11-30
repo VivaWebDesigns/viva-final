@@ -17,6 +17,18 @@ export const cleanPublicPageFiles: Record<string, string> = {
   "/contact-thanks": "contact-thanks.html",
 };
 
+// Hidden pages send visitors elsewhere with a temporary (302) redirect.
+// The page file stays in place; delete an entry here to turn its page back on.
+export const hiddenPublicPages: Record<string, string> = {
+  "/pricing": "/contact",
+};
+
+const hiddenPublicPageRedirects: Record<string, string> = Object.fromEntries(
+  Object.entries(hiddenPublicPages).flatMap(([url, target]) => [
+    [url, target], [`${url}/`, target], [`/${cleanPublicPageFiles[url]}`, target],
+  ]),
+);
+
 export const cleanPublicPageRedirects: Record<string, string> = {
   ...Object.fromEntries(Object.entries(cleanPublicPageFiles).flatMap(([url, file]) => [
     [`/${file}`, url], [`${url}/`, url],
@@ -28,9 +40,13 @@ export function registerCleanPublicPageRedirects(app: Express) {
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD") return next();
 
+    const query = req.originalUrl.slice(req.path.length);
+    const hiddenTarget = hiddenPublicPageRedirects[req.path];
+    if (hiddenTarget) return res.redirect(302, hiddenTarget + query);
+
     const cleanPath = cleanPublicPageRedirects[req.path];
     if (!cleanPath) return next();
 
-    return res.redirect(301, cleanPath + req.originalUrl.slice(req.path.length));
+    return res.redirect(301, cleanPath + query);
   });
 }
