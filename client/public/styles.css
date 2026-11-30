@@ -53,8 +53,19 @@
 .js-motion .service-tile.is-visible{transition:opacity .65s ease,transform .3s ease,box-shadow .3s ease}.js-motion .service-tile.is-visible:hover{transform:translateY(-5px)}
 @media(prefers-reduced-motion:reduce){.service-tile:hover,.js-motion .service-tile.is-visible:hover{transform:none}}
 
-/* Keep desktop navigation readable where the workspace photo sits behind it. */
+/* Scale the desktop workspace with its content and keep the photo's 3:2 framing. */
 @media(width > 760px){
+ .hero-scene{
+  max-width:1600px;
+  margin-inline:auto;
+  aspect-ratio:3 / 2;
+  background-position:center top;
+  background-size:100% auto;
+ }
+ .hero-scene .hero{min-height:0;padding-block:clamp(32px,5.85vw,90px) 32px}
+ .hero-scene .hero h1{font-size:clamp(38px,5.6vw,88px)}
+ .hero-scene .hero-copy>p{font-size:clamp(17px,1.9vw,30px);margin-block:clamp(14px,2vw,32px) clamp(18px,2.8vw,45px)}
+ .hero-scene .hero-copy .button{font-size:clamp(13px,1.3vw,20px)}
  .hero-scene .site-header nav{background:var(--cream);border-radius:14px;padding:6px 8px 6px 18px}
 }
 
