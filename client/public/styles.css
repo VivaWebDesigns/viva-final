@@ -66,7 +66,6 @@
  .hero-scene .hero h1{font-size:clamp(38px,5.6vw,88px)}
  .hero-scene .hero-copy>p{font-size:clamp(17px,1.9vw,30px);margin-block:clamp(14px,2vw,32px) clamp(18px,2.8vw,45px)}
  .hero-scene .hero-copy .button{font-size:clamp(13px,1.3vw,20px)}
- .hero-scene .site-header nav{background:var(--cream);border-radius:14px;padding:6px 8px 6px 18px}
 }
 
 /* Mobile-only integrated workspace hero. */
