@@ -10,6 +10,7 @@ export const cleanPublicPageFiles: Record<string, string> = {
   "/about": "about.html",
   "/pricing": "pricing.html",
   "/contact": "contact.html",
+  "/card-financing": "card-financing.html",
   "/privacy-policy": "privacy-policy.html",
   "/terms": "terms.html",
   "/scan": "scan.html",

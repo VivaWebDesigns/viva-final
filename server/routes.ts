@@ -197,7 +197,7 @@ export async function registerRoutes(
           {
             to: CONTACT_NOTIFICATION_EMAIL,
             replyTo: data.email || undefined,
-            subject: `New Contact Form Submission - ${data.name}`,
+            subject: `${data.service === "card_financing" ? "New Card Offer Form Request" : "New Contact Form Submission"} - ${data.name}`,
             html: `
               <h2>New Contact Form Submission</h2>
               <table cellpadding="8" style="border-collapse:collapse;font-family:sans-serif;font-size:15px;">
