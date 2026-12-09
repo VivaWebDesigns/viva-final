@@ -168,6 +168,19 @@ export async function registerRoutes(
         return res.redirect(303, "/contact-thanks");
       }
 
+      if (req.body.service === "card_financing") {
+        const field = (key: string) => (typeof req.body[key] === "string" ? req.body[key].trim() : "");
+        const amount = Number(field("amount"));
+        if (!field("firstName") || !field("lastName") || !(amount > 0)) {
+          return res.status(400).send("Please enter your first name, last name, and the amount you plan to pay by card.");
+        }
+        req.body.name = `${field("firstName")} ${field("lastName")}`;
+        req.body.message = [
+          `Card offer form request\nFirst name: ${field("firstName")}\nLast name: ${field("lastName")}\nAnticipated amount: $${amount.toFixed(2)}`,
+          field("message"),
+        ].filter(Boolean).join("\n\n");
+      }
+
       const website = typeof req.body.website === "string" ? req.body.website.trim() : "";
       const data = contactSubmitSchema.parse(req.body);
       const timing = typeof req.body.timing === "string" ? req.body.timing.trim() : "";
