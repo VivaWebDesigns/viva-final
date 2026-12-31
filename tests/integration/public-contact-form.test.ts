@@ -1,68 +1,29 @@
-/**
- * Public Contact Form Integration Tests
- *
- * Validates POST /api/contacts route behavior:
- * - Valid data → 201 with created contact
- * - Missing required fields → 400 validation error
- * - Honeypot populated → 201 (silent discard)
- * - Storage failure → 500 server error
- *
- * storage and enqueueJob are mocked so no DB is required.
- */
-
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import http from "node:http";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
-const mockCreateContact = vi.fn();
-vi.mock("../../server/storage", () => ({
-  storage: { createContact: mockCreateContact },
+const mocks = vi.hoisted(() => ({
+  createContact: vi.fn(),
+  send: vi.fn(),
+  enqueueJob: vi.fn(),
 }));
-
-const mockEnqueueJob = vi.fn();
-vi.mock("../../server/features/workflow/queue", () => ({
-  enqueueJob: mockEnqueueJob,
-}));
-
-// ── Build a minimal express app that registers only the contact POST route ────
+vi.mock("../../server/storage", () => ({ storage: { createContact: mocks.createContact } }));
+vi.mock("../../server/db", () => ({ db: {} }));
+vi.mock("resend", () => ({ Resend: class { emails = { send: mocks.send }; } }));
+vi.mock("../../server/features/workflow/queue", () => ({ enqueueJob: mocks.enqueueJob }));
+vi.mock("../../server/features", () => ({ default: express.Router() }));
+vi.mock("../../server/features/chat/socket", () => ({ initSocket: vi.fn() }));
+vi.mock("../../server/features/sab-mcp/routes", () => ({ registerSabMcpRoutes: vi.fn() }));
+vi.mock("../../server/public-scan-report", () => ({ registerPublicScanReportRoutes: vi.fn() }));
+vi.mock("../../server/public-email-unsubscribe", () => ({ registerPublicEmailUnsubscribeRoutes: vi.fn() }));
 
 async function buildContactApp() {
-  // Inline the route handler logic rather than calling registerRoutes() which
-  // also boots socket.io, requiring a real http server and more mocks.
-  const { storage } = await import("../../server/storage");
-  const { enqueueJob } = await import("../../server/features/workflow/queue");
-  const { insertContactSchema, utmAttributionSchema } = await import("@shared/schema");
-  const { ZodError } = await import("zod");
-
+  const { registerRoutes } = await import("../../server/routes");
   const app = express();
   app.use(express.json());
-
-  app.post("/api/contacts", async (req, res) => {
-    try {
-      const data = insertContactSchema.parse(req.body);
-      const attribution = utmAttributionSchema.parse(req.body);
-
-      if (attribution.honeypot) {
-        return res.status(201).json({ id: "ok" });
-      }
-
-      const contact = await storage.createContact(data);
-
-      await Promise.all([
-        enqueueJob("email_notification", {}, `email:${contact.id}:contact_form`, "contact_form"),
-      ]).catch(() => {});
-
-      res.status(201).json(contact);
-    } catch (err: any) {
-      if (err instanceof ZodError) {
-        return res.status(400).json({ message: "Invalid data", errors: err.errors });
-      }
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
+  await registerRoutes(http.createServer(app), app);
   return app;
 }
 
@@ -75,6 +36,7 @@ function post(app: express.Application, path: string, body: unknown) {
       const { port } = server.address() as { port: number };
       fetch(`http://localhost:${port}${path}`, {
         method: "POST",
+        redirect: "manual",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       }).then(async (res) => {
@@ -96,19 +58,24 @@ const VALID_PAYLOAD = {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-describe("POST /api/contacts", () => {
+describe("Public form email delivery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockCreateContact.mockResolvedValue({ id: "c-abc", ...VALID_PAYLOAD });
-    mockEnqueueJob.mockResolvedValue(undefined);
+    mocks.send.mockResolvedValue({ data: { id: "provider-id" }, error: null });
   });
 
-  it("returns 201 with the created contact on valid payload", async () => {
+  it("emails the submission directly and returns the delivery ID", async () => {
     const app = await buildContactApp();
     const { status, body } = await post(app, "/api/contacts", VALID_PAYLOAD);
     expect(status).toBe(201);
-    expect((body as any).id).toBe("c-abc");
-    expect(mockCreateContact).toHaveBeenCalledOnce();
+    expect(body).toMatchObject({ id: "provider-id" });
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({
+      replyTo: VALID_PAYLOAD.email,
+      text: expect.stringContaining(VALID_PAYLOAD.message),
+    });
+    expect(mocks.createContact).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
   });
 
   it("accepts a contact request without a phone number", async () => {
@@ -116,16 +83,24 @@ describe("POST /api/contacts", () => {
     const { phone: _phone, ...payloadWithoutPhone } = VALID_PAYLOAD;
     const { status } = await post(app, "/api/contacts", payloadWithoutPhone);
     expect(status).toBe(201);
-    expect(mockCreateContact).toHaveBeenCalledWith(expect.objectContaining({ phone: "" }));
+    expect(mocks.send.mock.calls[0][0].text).not.toContain("Phone:");
   });
 
-  it("enqueues a notification without creating a CRM lead", async () => {
+  it("sends the public contact, scan and demo forms directly to the notification inbox", async () => {
     const app = await buildContactApp();
-    await post(app, "/api/contacts", VALID_PAYLOAD);
-    expect(mockEnqueueJob).toHaveBeenCalledTimes(1);
-    const jobTypes = mockEnqueueJob.mock.calls.map((c: string[][]) => c[0]);
-    expect(jobTypes).toContain("email_notification");
-    expect(jobTypes).not.toContain("crm_ingest");
+    const payload = { ...VALID_PAYLOAD, business: "Example Co", address: "123 Main", service: "Painting" };
+    for (const path of ["/contact-submit", "/scan-submit", "/api/inquiries"]) {
+      const { status } = await post(app, path, payload);
+      expect(status).toBe(path === "/api/inquiries" ? 201 : 303);
+    }
+    expect(mocks.send).toHaveBeenCalledTimes(3);
+    for (const [email] of mocks.send.mock.calls) {
+      expect(email.to).toBe(process.env.CONTACT_NOTIFICATION_EMAIL || "matt@vivawebdesigns.com");
+      expect(email.replyTo).toBe(payload.email);
+      expect(email.text).toContain(payload.message);
+    }
+    expect(mocks.createContact).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
   });
 
   it("returns 400 when required fields are missing", async () => {
@@ -133,7 +108,8 @@ describe("POST /api/contacts", () => {
     const { status, body } = await post(app, "/api/contacts", { email: "only@email.com" });
     expect(status).toBe(400);
     expect((body as any).message).toBe("Invalid data");
-    expect(mockCreateContact).not.toHaveBeenCalled();
+    expect(mocks.createContact).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("returns 201 silently when honeypot field is populated (bot discard)", async () => {
@@ -144,13 +120,16 @@ describe("POST /api/contacts", () => {
     });
     expect(status).toBe(201);
     expect((body as any).id).toBe("ok");
-    expect(mockCreateContact).not.toHaveBeenCalled();
+    expect(mocks.createContact).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
-  it("returns 500 when storage throws", async () => {
-    mockCreateContact.mockRejectedValue(new Error("DB down"));
+  it("asks the visitor to retry when the provider rejects the email", async () => {
+    mocks.send.mockResolvedValueOnce({ data: null, error: { message: "Provider unavailable" } });
     const app = await buildContactApp();
-    const { status } = await post(app, "/api/contacts", VALID_PAYLOAD);
-    expect(status).toBe(500);
+    const { status } = await post(app, "/contact-submit", { ...VALID_PAYLOAD, business: "Example Co" });
+    expect(status).toBe(502);
+    expect(mocks.createContact).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
   });
 });

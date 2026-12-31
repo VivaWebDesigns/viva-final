@@ -1,10 +1,10 @@
 import type { Express } from "express";
 import { type Server } from "http";
-import { storage } from "./storage";
+import { Resend } from "resend";
 import { insertContactSchema, insertInquirySchema, utmAttributionSchema } from "@shared/schema";
 import { z, ZodError } from "zod";
 import featureRoutes from "./features";
-import { enqueueJob } from "./features/workflow/queue";
+import { formatEmailSender } from "./lib/email-sender";
 import { initSocket } from "./features/chat/socket";
 import { normalizePhoneDigits, isValidUSPhone } from "@shared/phone";
 import { registerCleanPublicPageRedirects } from "./public-pages";
@@ -37,27 +37,24 @@ const contactSubmitSchema = insertContactSchema.extend({
 });
 
 function smsConsentRecord(consented: boolean, source: string) {
-  return {
-    smsConsent: consented,
-    smsConsentAt: consented ? new Date() : null,
-    smsConsentSource: consented ? source : null,
-    smsConsentDisclosure: consented ? SMS_CONSENT_DISCLOSURE : null,
-  };
+  if (!consented) return "SMS consent: Not granted";
+  return `SMS consent: Granted via ${source} at ${new Date().toISOString()}\n${SMS_CONSENT_DISCLOSURE}`;
 }
 
-function smsConsentSummary(consented: boolean) {
-  return consented
-    ? "SMS consent: Granted through the website form"
-    : "SMS consent: Not granted";
-}
-
-function escapeHtml(value: unknown) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+async function sendFormEmail(replyTo: string, subject: string, lines: string[]) {
+  const resend = new Resend(process.env.RESEND_API_KEY);
+  const options = { idempotencyKey: `form/${randomUUID()}`, signal: AbortSignal.timeout(15_000) };
+  const result = await resend.emails.send({
+    from: formatEmailSender(process.env.CONTACT_EMAIL_FROM || "matt@vivawebdesigns.com"),
+    to: CONTACT_NOTIFICATION_EMAIL,
+    replyTo,
+    subject: subject.replace(/[\r\n]+/g, " "),
+    text: lines.filter(Boolean).join("\n"),
+  }, options);
+  if (result.error || !result.data?.id) {
+    throw new Error(result.error?.message || "Email provider did not confirm receipt");
+  }
+  return result.data.id;
 }
 
 export async function registerRoutes(
@@ -102,53 +99,17 @@ export async function registerRoutes(
         return res.status(400).send("Please enter a phone number or uncheck SMS consent.");
       }
 
-      const message = [
-        "Free visibility scan request",
-        `Business address or Google Maps link: ${data.address}`,
-        data.message ? `Notes: ${data.message}` : "",
-        smsConsentSummary(smsConsented),
-      ].filter(Boolean).join("\n");
-
-      const contact = await storage.createContact({
-        name: data.name,
-        email: data.email,
-        phone: normalizedPhone || "Not provided",
-        business: data.business,
-        city: data.city,
-        trade: data.service,
-        service: data.service,
-        message,
-        ...smsConsentRecord(smsConsented, "visibility_scan"),
-      });
-
-      await Promise.all([
-        enqueueJob(
-          "email_notification",
-          {
-            to: CONTACT_NOTIFICATION_EMAIL,
-            replyTo: data.email,
-            subject: `New Visibility Scan Request - ${data.business}`,
-            html: `
-              <h2>New Visibility Scan Request</h2>
-              <table cellpadding="8" style="border-collapse:collapse;font-family:sans-serif;font-size:15px;">
-                <tr><td><strong>Business</strong></td><td>${escapeHtml(data.business)}</td></tr>
-                <tr><td><strong>Address / Maps Link</strong></td><td>${escapeHtml(data.address)}</td></tr>
-                <tr><td><strong>Service</strong></td><td>${escapeHtml(data.service)}</td></tr>
-                <tr><td><strong>City / Service Area</strong></td><td>${escapeHtml(data.city)}</td></tr>
-                <tr><td><strong>Name</strong></td><td>${escapeHtml(data.name)}</td></tr>
-                <tr><td><strong>Email</strong></td><td>${escapeHtml(data.email)}</td></tr>
-                ${normalizedPhone ? `<tr><td><strong>Phone</strong></td><td>${escapeHtml(normalizedPhone)}</td></tr>` : ""}
-                <tr><td><strong>SMS Consent</strong></td><td>${smsConsented ? "Granted" : "Not granted"}</td></tr>
-                ${data.message ? `<tr><td><strong>Notes</strong></td><td>${escapeHtml(data.message)}</td></tr>` : ""}
-              </table>
-            `,
-          },
-          `email:${contact.id}:visibility_scan`,
-          "visibility_scan",
-        ),
-      ]).catch((err) => {
-        console.error("[routes] scan-submit enqueue error (non-blocking):", err);
-      });
+      await sendFormEmail(data.email, `New Visibility Scan Request - ${data.business}`, [
+        `Business: ${data.business}`,
+        `Address / Maps Link: ${data.address}`,
+        `Service: ${data.service}`,
+        `City / Service Area: ${data.city}`,
+        `Name: ${data.name}`,
+        `Email: ${data.email}`,
+        normalizedPhone ? `Phone: ${normalizedPhone}` : "",
+        smsConsentRecord(smsConsented, "visibility_scan"),
+        data.message ? `\nNotes: ${data.message}` : "",
+      ]);
 
       const leadEventId = randomUUID();
       res.redirect(303, `/thanks?lead_type=scan&lead_event_id=${leadEventId}`);
@@ -157,7 +118,7 @@ export async function registerRoutes(
         res.status(400).send("Invalid scan request. Please go back and check the required fields.");
       } else {
         console.error("Scan form error:", error);
-        res.status(500).send("Internal server error");
+        res.status(502).send("We couldn’t send your message. Please go back and try again.");
       }
     }
   });
@@ -199,39 +160,18 @@ export async function registerRoutes(
       if (smsConsented && !data.phone) {
         return res.status(400).send("Please enter a phone number or uncheck SMS consent.");
       }
-      const contact = await storage.createContact({
-        ...data,
-        ...smsConsentRecord(smsConsented, "contact_form"),
-      });
-
-      await Promise.all([
-        enqueueJob(
-          "email_notification",
-          {
-            to: CONTACT_NOTIFICATION_EMAIL,
-            replyTo: data.email || undefined,
-            subject: `${data.service === "card_financing" ? "New Card Offer Form Request" : "New Contact Form Submission"} - ${data.name}`,
-            html: `
-              <h2>New Contact Form Submission</h2>
-              <table cellpadding="8" style="border-collapse:collapse;font-family:sans-serif;font-size:15px;">
-                <tr><td><strong>Name</strong></td><td>${escapeHtml(data.name)}</td></tr>
-                <tr><td><strong>Company</strong></td><td>${escapeHtml(data.business)}</td></tr>
-                ${data.phone ? `<tr><td><strong>Phone</strong></td><td>${escapeHtml(data.phone)}</td></tr>` : ""}
-                ${data.email ? `<tr><td><strong>Email</strong></td><td>${escapeHtml(data.email)}</td></tr>` : ""}
-                <tr><td><strong>SMS Consent</strong></td><td>${smsConsented ? "Granted" : "Not granted"}</td></tr>
-                ${data.city ? `<tr><td><strong>City</strong></td><td>${escapeHtml(data.city)}</td></tr>` : ""}
-                ${data.service ? `<tr><td><strong>Service</strong></td><td>${escapeHtml(data.service)}</td></tr>` : ""}
-                ${data.trade ? `<tr><td><strong>Trade</strong></td><td>${escapeHtml(data.trade)}</td></tr>` : ""}
-                ${data.message ? `<tr><td><strong>Message</strong></td><td>${escapeHtml(data.message)}</td></tr>` : ""}
-              </table>
-            `,
-          },
-          `email:${contact.id}:contact_form_html`,
-          "contact_form",
-        ),
-      ]).catch((err) => {
-        console.error("[routes] contact-submit enqueue error (non-blocking):", err);
-      });
+      const title = data.service === "card_financing" ? "New Card Offer Form Request" : "New Contact Form Submission";
+      await sendFormEmail(data.email, `${title} - ${data.name}`, [
+        `Name: ${data.name}`,
+        `Company: ${data.business}`,
+        `Email: ${data.email}`,
+        data.phone ? `Phone: ${data.phone}` : "",
+        data.city ? `City: ${data.city}` : "",
+        data.service ? `Service: ${data.service}` : "",
+        data.trade ? `Trade: ${data.trade}` : "",
+        smsConsentRecord(smsConsented, "contact_form"),
+        data.message ? `\nMessage: ${data.message}` : "",
+      ]);
 
       const leadEventId = randomUUID();
       res.redirect(303, `/contact-thanks?lead_type=contact&lead_event_id=${leadEventId}`);
@@ -240,16 +180,12 @@ export async function registerRoutes(
         res.status(400).send("Invalid contact request. Please go back and check the required fields.");
       } else {
         console.error("Contact HTML form error:", error);
-        res.status(500).send("Internal server error");
+        res.status(502).send("We couldn’t send your message. Please go back and try again.");
       }
     }
   });
 
   // ── POST /api/contacts ─────────────────────────────────────────────
-  // Public contact form submission.
-  // Primary submission is persisted synchronously; the notification email is
-  // enqueued as a durable async job so the request path is always fast
-  // and the response is never blocked by external providers.
   app.post("/api/contacts", async (req, res) => {
     try {
       const data = insertContactSchema.parse(req.body);
@@ -266,51 +202,29 @@ export async function registerRoutes(
         return res.status(201).json({ id: "ok" });
       }
 
-      // 1. Primary persistence — always completes synchronously
-      const contact = await storage.createContact(data);
-
-      // 2. Notify the team without turning the submission into an outreach lead.
-      await Promise.all([
-        enqueueJob(
-          "email_notification",
-          {
-            to: CONTACT_NOTIFICATION_EMAIL,
-            replyTo: data.email || undefined,
-            subject: `New Contact Form Submission — ${data.name}`,
-            html: `
-              <h2>New Contact Form Submission</h2>
-              <table cellpadding="8" style="border-collapse:collapse;font-family:sans-serif;font-size:15px;">
-                <tr><td><strong>Name</strong></td><td>${data.name}</td></tr>
-                <tr><td><strong>Phone</strong></td><td>${data.phone}</td></tr>
-                ${data.email ? `<tr><td><strong>Email</strong></td><td>${data.email}</td></tr>` : ""}
-                ${data.city ? `<tr><td><strong>City</strong></td><td>${data.city}</td></tr>` : ""}
-                ${data.trade ? `<tr><td><strong>Trade</strong></td><td>${data.trade}</td></tr>` : ""}
-                ${data.message ? `<tr><td><strong>Message</strong></td><td>${data.message}</td></tr>` : ""}
-              </table>
-            `,
-          },
-          `email:${contact.id}:contact_form`,
-          "contact_form",
-        ),
-      ]).catch((err) => {
-        console.error("[routes] enqueue error (non-blocking):", err);
-      });
-
-      // 3. Immediate 201 — no external provider in the critical path
-      res.status(201).json(contact);
+      const id = await sendFormEmail(data.email, `New Contact Form Submission — ${data.name}`, [
+        `Name: ${data.name}`,
+        `Email: ${data.email}`,
+        data.business ? `Company: ${data.business}` : "",
+        data.phone ? `Phone: ${data.phone}` : "",
+        data.city ? `City: ${data.city}` : "",
+        data.trade ? `Trade: ${data.trade}` : "",
+        data.service ? `Service: ${data.service}` : "",
+        data.message ? `\nMessage: ${data.message}` : "",
+      ]);
+      res.status(201).json({ ...data, id });
     } catch (error) {
       if (error instanceof ZodError) {
         res.status(400).json({ message: "Invalid data", errors: error.errors });
       } else {
         console.error("Contact form error:", error);
-        res.status(500).json({ message: "Internal server error" });
+        res.status(502).json({ message: "We couldn’t send your message. Please try again." });
       }
     }
   });
 
   // ── POST /api/inquiries ────────────────────────────────────────────
   // Public demo inquiry form submission.
-  // Same submissions-only pattern as /api/contacts.
   app.post("/api/inquiries", async (req, res) => {
     try {
       const data = insertInquirySchema.parse(req.body);
@@ -327,51 +241,21 @@ export async function registerRoutes(
         return res.status(201).json({ id: "ok" });
       }
 
-      // 1. Primary persistence — always completes synchronously
-      const contact = await storage.createContact({
-        name: data.name,
-        email: data.email,
-        phone: data.phone,
-        city: data.zipCode,
-        service: data.service,
-        message: data.message,
-      });
-
-      // 2. Notify the team without turning the submission into an outreach lead.
-      await Promise.all([
-        enqueueJob(
-          "email_notification",
-          {
-            to: CONTACT_NOTIFICATION_EMAIL,
-            replyTo: data.email,
-            subject: `New Inquiry — ${data.name}`,
-            html: `
-              <h2>New Inquiry from Demo Site</h2>
-              <table cellpadding="8" style="border-collapse:collapse;font-family:sans-serif;font-size:15px;">
-                <tr><td><strong>Name</strong></td><td>${data.name}</td></tr>
-                <tr><td><strong>Email</strong></td><td>${data.email}</td></tr>
-                <tr><td><strong>Phone</strong></td><td>${data.phone}</td></tr>
-                ${data.zipCode ? `<tr><td><strong>Zip Code</strong></td><td>${data.zipCode}</td></tr>` : ""}
-                ${data.service ? `<tr><td><strong>Service</strong></td><td>${data.service}</td></tr>` : ""}
-                ${data.message ? `<tr><td><strong>Message</strong></td><td>${data.message}</td></tr>` : ""}
-              </table>
-            `,
-          },
-          `email:${contact.id}:demo_inquiry`,
-          "demo_inquiry",
-        ),
-      ]).catch((err) => {
-        console.error("[routes] enqueue error (non-blocking):", err);
-      });
-
-      // 3. Immediate 201
-      res.status(201).json(contact);
+      const id = await sendFormEmail(data.email, `New Inquiry — ${data.name}`, [
+        `Name: ${data.name}`,
+        `Email: ${data.email}`,
+        `Phone: ${data.phone}`,
+        data.zipCode ? `Zip Code: ${data.zipCode}` : "",
+        data.service ? `Service: ${data.service}` : "",
+        data.message ? `\nMessage: ${data.message}` : "",
+      ]);
+      res.status(201).json({ ...data, city: data.zipCode, id });
     } catch (error) {
       if (error instanceof ZodError) {
         res.status(400).json({ message: "Invalid data", errors: error.errors });
       } else {
         console.error("Inquiry form error:", error);
-        res.status(500).json({ message: "Internal server error" });
+        res.status(502).json({ message: "We couldn’t send your message. Please try again." });
       }
     }
   });

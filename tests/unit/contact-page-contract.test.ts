@@ -52,7 +52,7 @@ describe("public contact form contract", () => {
       'business: z.string().trim().min(1, "Company name is required")',
     );
     expect(routesSource).toContain("contactSubmitSchema.parse(req.body)");
-    expect(routesSource).toContain("<strong>Company</strong>");
+    expect(routesSource).toContain("Company: ${data.business}");
   });
 
   it("redirects general contact submissions to their own confirmation page", () => {
