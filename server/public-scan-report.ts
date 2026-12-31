@@ -204,7 +204,7 @@ export function buildScanReportLandingPage(input: {
 }): string {
   const businessName = input.businessName?.trim() || "your business";
   const eventPath = `/scan-report/${encodeURIComponent(input.token)}/events`;
-  const scheduleHref = "https://calendly.com/vivawebdesigns/new-meeting";
+  const scheduleHref = "https://calendly.com/vivawebdesigns/talk-with-matt";
   const contactHref = `${PUBLIC_SITE_URL}/contact#contact-form`;
   const resultsHref = `${PUBLIC_SITE_URL}/results`;
   const scanHref = `${PUBLIC_SITE_URL}/scan#scan-request`;

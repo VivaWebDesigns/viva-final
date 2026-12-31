@@ -76,7 +76,7 @@ describe("public contact form contract", () => {
   });
 
   it("offers the direct booking link and submits project details to Viva", () => {
-    expect(contactHtml).toContain('href="https://calendly.com/vivawebdesigns/new-meeting"');
+    expect(contactHtml).toContain('href="https://calendly.com/vivawebdesigns/talk-with-matt"');
     expect(contactHtml).toContain('name="service"');
     expect(contactHtml).toContain('name="timing"');
     expect(contactHtml).toContain('type="submit">Send my message');
