@@ -118,6 +118,8 @@ export async function runBootstrap(): Promise<void> {
   const env = process.env.NODE_ENV ?? "development";
   console.log(`${TAG} environment: ${env}`);
 
+  // The worker retries on each poll, even when startup database checks fail.
+  startWorker();
   const dbOk = await checkDbConnectivity();
   if (!dbOk) {
     console.error(`${TAG} WARNING: database is not reachable — skipping seeds`);
@@ -149,7 +151,6 @@ export async function runBootstrap(): Promise<void> {
     console.log(
       `${TAG} auto-seed: SKIPPED (set VIVA_AUTO_SEED=true or run 'npx tsx scripts/seed.ts' to seed manually)`,
     );
-    startWorker();
     console.log(`${TAG} bootstrap complete`);
     return;
   }
@@ -159,6 +160,5 @@ export async function runBootstrap(): Promise<void> {
   await runUserSeeds();
   await runFeatureSeeds();
 
-  startWorker();
   console.log(`${TAG} bootstrap complete`);
 }

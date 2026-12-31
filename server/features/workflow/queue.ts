@@ -19,7 +19,7 @@
 import { db } from "../../db";
 import { workflowJobs } from "@shared/schema";
 import type { WorkflowJob } from "@shared/schema";
-import { eq, and, inArray, lte } from "drizzle-orm";
+import { eq, and, inArray, lte, or, gte } from "drizzle-orm";
 
 export type JobType = "crm_ingest" | "email_notification" | "sab_report_completion";
 export type JobStatus = "pending" | "processing" | "completed" | "failed" | "retry_scheduled";
@@ -201,6 +201,21 @@ export async function markJobFailed(
 }
 
 // ── Admin visibility ──────────────────────────────────────────────────
+
+export async function hasStalledEmail(overdueBefore: Date): Promise<boolean> {
+  const lastDay = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const [job] = await db.select({ id: workflowJobs.id })
+    .from(workflowJobs)
+    .where(and(
+      eq(workflowJobs.type, "email_notification"),
+      or(
+        and(inArray(workflowJobs.status, LIVE_STATUSES), lte(workflowJobs.nextRunAt, overdueBefore)),
+        and(eq(workflowJobs.status, "failed"), gte(workflowJobs.nextRunAt, lastDay)),
+      ),
+    ))
+    .limit(1);
+  return Boolean(job);
+}
 
 export async function getJobsByStatus(
   status: JobStatus,
